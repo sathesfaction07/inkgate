@@ -1,3 +1,6 @@
+import re
+import unicodedata
+
 from .registry import PLACEHOLDER, Template
 
 
@@ -13,11 +16,30 @@ def render(template: Template, variables: dict[str, str]) -> str:
     if missing:
         raise MissingVariablesError(missing)
 
-    body = template.body
-    for key, value in supplied.items():
-        body = body.replace(f"{{{key}}}", value)
-
+    # One pass, so text that arrives in a value is never itself filled in: a reason that
+    # mentions "{product_id}" stays as typed, and the gate then stops it.
+    body = PLACEHOLDER.sub(lambda m: supplied.get(m.group(1), m.group(0)), template.body)
     return _tidy(body)
+
+
+def contains(text: str, phrase: str) -> bool:
+    """Whether the phrase is in the text as whole words, however the lines were wrapped.
+
+    Plain `in` missed a phrase split over two lines, and found "hi " in "Delhi ".
+    """
+    wanted = _plain(phrase).strip()
+    if not wanted:
+        return False
+    before = r"\b" if wanted[0].isalnum() else ""
+    after = r"\b" if wanted[-1].isalnum() else ""
+    return re.search(before + re.escape(wanted) + after, _plain(text)) is not None
+
+
+def _plain(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).replace("\u2019", "'").replace("\u2018", "'")
+    # Invisible characters and the asterisks of bold text don't make it another phrase.
+    text = re.sub("[\\u200b-\\u200d\\u2060\\ufeff*]", "", text)
+    return re.sub(r"\s+", " ", text).lower()
 
 
 def leftover_placeholders(text: str) -> set[str]:

@@ -1,6 +1,6 @@
 # Inkgate
 
-Generates merchant-facing decision messages from version-controlled templates, then scores each one against writing guidelines and refuses to mark it ready if it fails. Runs with no credentials at all using a deterministic rule engine; AWS Bedrock or Google Vertex can be swapped in for classification and scoring.
+Generates merchant-facing decision messages from version-controlled templates, then scores each one against writing guidelines and refuses to mark it ready if it fails. Runs with no credentials at all using a deterministic rule engine; AWS Bedrock or Google Gemini can be swapped in for choosing the template and scoring. The merchants and cases are made up, and the two model providers have been tested with stand-in replies only, never with a real model.
 
 ---
 
@@ -22,7 +22,7 @@ The second problem has a subtler version that I hit while building this. If you 
 case -> classify -> select template -> render -> score -> gate -> ready | needs_review | failed
 ```
 
-**Classify** decides which template applies. The rule engine matches on decision, then reason keywords, then category, scoring specificity so a targeted template beats a generic one. An LLM provider can do this instead when the case data is messy.
+**Classify** decides which template applies. The rule engine matches on decision, then reason keywords, then category, scoring specificity so a targeted template beats a generic one. An LLM provider can do this instead when the case data is messy. It only chooses among the wordings for the decision that was made: if it picks an approval for a rejected case, the case fails. If the case has no decision, the model may suggest one, and a person must confirm it.
 
 **Render** substitutes variables and refuses to proceed if a declared required variable is missing or empty. A missing variable is a `failed` outcome, not a message with a hole in it.
 
@@ -30,7 +30,7 @@ case -> classify -> select template -> render -> score -> gate -> ready | needs_
 
 **Gate** is the part that matters. Two independent checks:
 
-- **Objective defects** are deterministic facts about the text: a leftover `{placeholder}`, a banned phrase, empty output, length over the template maximum. Any one of them forces `needs_review` no matter what the score says.
+- **Objective defects** are deterministic facts about the text: a leftover `{placeholder}`, a banned phrase (even split over two lines), an internal code such as `missing_docs`, empty output, length over the template maximum. Any one of them forces `needs_review` no matter what the score says.
 - **Threshold checks** on the quality score and the classification confidence.
 
 Nothing is ever auto-sent. The output is `ready` (a human can send it as-is), `needs_review` (a human must look), or `failed` (nothing usable was produced).
@@ -81,7 +81,7 @@ Nothing is ever auto-sent. The output is `ready` (a human can send it as-is), `n
        ▼                                          ▼
 ┌────────────────────────────┐   ┌────────────────────────────────────┐
 │  data/templates.yaml        │   │  GATE (core/gate.py)                │
-│   version: 3                │   │                                     │
+│   version: 4                │   │                                     │
 │   5 templates, each with    │   │  objective_defects()                │
 │   its own version           │   │   - leftover placeholders           │
 │                             │   │   - banned phrases                  │
@@ -116,10 +116,10 @@ inkgate/
 │       ├── rules.py           deterministic classify + score
 │       └── llm.py             Bedrock + Vertex
 ├── data/
-│   ├── templates.yaml         set version 3, 5 templates
+│   ├── templates.yaml         set version 4, 5 templates
 │   ├── guidelines.yaml        version 2
 │   └── sample_cases.csv
-├── tests/                     120 tests
+├── tests/                     151 tests
 └── docs/adr/
 ```
 
@@ -146,7 +146,7 @@ inkgate generate \
 
 # Show why it scored what it scored
 inkgate generate --case-id BG-2001 --decision approve \
-  --product-id SKU-1 --show-criteria
+  --merchant "Acme Supplies" --product-id SKU-1 --show-criteria
 
 # Batch, CSV in and CSV out
 inkgate batch data/sample_cases.csv --output out/
@@ -200,7 +200,7 @@ Availability of each provider plus the loaded guidelines version and counts.
 ## Testing
 
 ```bash
-pytest                      # 120 tests
+pytest                      # 151 tests
 pytest tests/unit -v
 pytest tests/integration -v # CLI end to end via CliRunner
 pytest --cov=blurb_gen --cov-report=term-missing
@@ -227,10 +227,33 @@ BG_BEDROCK_MODEL=us.anthropic.claude-haiku-4-5-20251001-v1:0
 
 BG_GCP_PROJECT=
 BG_GCP_LOCATION=us-central1
-BG_GEMINI_MODEL=gemini-1.5-flash
+BG_GEMINI_MODEL=gemini-3.1-flash-lite
 
 BG_OUTPUT_FORMAT=csv
 ```
+
+---
+
+## Found Later, by Using It
+
+All 120 tests passed while these were wrong. Each now has a test that failed on the old code.
+
+| Fault | Now |
+|:--|:--|
+| A model could pick the approval template for a **rejected** case, and the approval came out `ready` | The case fails |
+| A case with no name went out as "Hello Merchant", marked `ready` | A missing name fails, like any missing field |
+| "Please reply with the requested details" never said which details | The template needs the reason and prints it |
+| Internal codes were shown: "What we found: missing_docs: no CPC on file" | The code in front chooses the template and is left out. Elsewhere in the text it stops the message |
+| A banned phrase split over two lines, or with an invisible character in it, got through | Found however it is laid out |
+| Text typed into one field was filled in from another, for example a merchant named `{reason}` | Values are never treated as templates |
+| If the model call failed, the rules took over without a word | The message says so, and why |
+| A model answering `"passed": "false"` counted as a pass; a score of `"high"` lost the case | Read as a failure; the rules score it instead |
+| Editing a template without raising its version left no trace | Each message also records a fingerprint of the wording, and the guidelines version |
+| `--show-criteria` crashed on a failed case, and a missing file gave a traceback | One clear line |
+
+Still true: under the rules, a template matched on the decision alone scores exactly the confidence limit (60), so
+the confidence check only does something with a model. And the text can still be wrong in ways no rule here knows about,
+which is why a person sends it.
 
 ---
 
@@ -256,7 +279,7 @@ The cost is a validator, because YAML lets you write templates that are structur
 
 **Everything is in memory and batches are sequential.** No checkpointing, no concurrency. Generation is CPU-cheap under the rule provider, so this is fine — but with an LLM provider a batch of 5,000 becomes two serial API calls per case with no resume. Ballast, a sibling project, solves exactly that problem and I deliberately did not import its machinery here; this project is about the gate, and adding a governor would have buried it.
 
-**One bad case never stops the batch.** `generate_batch` wraps each case, and an exception becomes a `failed` row carrying the exception text. The usual cost applies: a broken `templates.yaml` path produces N failures that look like N bad cases. `templates --validate` and `providers` exist as the pre-flight checks for that.
+**One bad case never stops the batch.** `generate_batch` wraps each case, and an exception becomes a `failed` row carrying the exception text. A missing or broken template file stops the run at once. `templates --validate` and `providers` exist as the pre-flight checks for that.
 
 ---
 
@@ -268,7 +291,7 @@ The cost is a validator, because YAML lets you write templates that are structur
 | Config + models | Pydantic, Pydantic Settings |
 | Templates | PyYAML, `str.replace` substitution |
 | CLI | Click |
-| LLM | boto3 (Bedrock), google-cloud-aiplatform (Vertex) |
+| LLM | boto3 (Bedrock), google-genai (Gemini) |
 | Output | stdlib csv/json, openpyxl |
 | Tests | pytest, Click's CliRunner |
 | Lint | ruff |

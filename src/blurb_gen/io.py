@@ -11,6 +11,8 @@ ROW_FIELDS = [
     "decision",
     "template_id",
     "template_version",
+    "template_fingerprint",
+    "guidelines_version",
     "classification_confidence",
     "classification_source",
     "quality_score",
@@ -50,11 +52,14 @@ def _to_case(row: dict[str, Any]) -> Case:
 
     decision_raw = str(cleaned.get("decision", "")).strip().lower()
     decision: Decision | None = None
+    unknown = ""
     if decision_raw:
         try:
             decision = Decision(decision_raw)
         except ValueError:
             decision = None
+
+            unknown = decision_raw
 
     extras = {
         k: str(v)
@@ -64,15 +69,21 @@ def _to_case(row: dict[str, Any]) -> Case:
 
     return Case(
         case_id=str(cleaned.get("case_id", "")).strip() or "UNKNOWN",
-        merchant_name=str(cleaned.get("merchant_name", "") or "Merchant"),
+        merchant_name=str(cleaned.get("merchant_name", "") or ""),
         product_id=str(cleaned.get("product_id", "")),
         category=str(cleaned.get("category", "")),
         marketplace=str(cleaned.get("marketplace", "") or "US"),
         decision=decision,
+        unknown_decision=unknown,
         reason=str(cleaned.get("reason", "")),
         notes=str(cleaned.get("notes", "")),
         extras=extras,
     )
+
+
+def _cell(value: Any) -> Any:
+    """Text that a spreadsheet would run as a formula gets a quote in front."""
+    return f"'{value}" if isinstance(value, str) and value[:1] in "=+-@" and value else value
 
 
 def write_csv(blurbs: list[Blurb], path: Path) -> str:
@@ -80,7 +91,7 @@ def write_csv(blurbs: list[Blurb], path: Path) -> str:
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=ROW_FIELDS, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(b.as_row() for b in blurbs)
+        writer.writerows({k: _cell(v) for k, v in b.as_row().items()} for b in blurbs)
     return str(path)
 
 
@@ -115,7 +126,7 @@ def write_excel(blurbs: list[Blurb], path: Path) -> str:
     colours = {"ready": "00A36C", "needs_review": "B8860B", "failed": "C00000"}
     for blurb in blurbs:
         row = blurb.as_row()
-        sheet.append([row.get(f, "") for f in ROW_FIELDS])
+        sheet.append([_cell(row.get(f, "")) for f in ROW_FIELDS])
         colour = colours.get(blurb.status.value)
         if colour:
             sheet.cell(sheet.max_row, ROW_FIELDS.index("status") + 1).font = Font(color=colour)

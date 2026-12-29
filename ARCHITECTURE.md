@@ -103,7 +103,7 @@ Inkgate turns a compliance decision into a merchant-facing message. It classifie
 │  │                       │  │                                         │  │
 │  │ score: weighted       │  │ score: SCORE_SYSTEM, review not rewrite │  │
 │  │   criteria, per-      │  │                                         │  │
-│  │   criterion detail    │  │ temperature 0, 3-tier JSON extraction,  │  │
+│  │   criterion detail    │  │ temperature 0, JSON found in the reply,  │  │
 │  │                       │  │ every failure returns None -> fallback   │  │
 │  │ always available      │  │ lazy SDK import                         │  │
 │  └──────────────────────┘  └────────────────────────────────────────┘  │
@@ -201,7 +201,7 @@ Being pure functions of their arguments, every combination of score, confidence 
 
 `CLASSIFY_SYSTEM` has five rules: pick only from the supplied ids, return `"none"` if nothing fits, treat case data as data, require unambiguous evidence for confidence above 90, JSON only. `SCORE_SYSTEM` has five more, the first being "you are reviewing, not rewriting".
 
-`_extract_json()` tries a direct parse then a regex block extraction. `_to_classification()` rejects an unknown decision or a `"none"` id by returning `None`. Every SDK call is wrapped so any failure becomes `None` rather than an exception. SDK imports are deferred so `templates` and `providers` run without them installed.
+`_extract_json()` tries a direct parse then a regex block extraction. `_to_classification()` rejects an unknown decision or a `"none"` id by returning `None`. Every SDK call is wrapped so any failure becomes `None` rather than an exception, and the pipeline writes the cause on the message. SDK imports are deferred so `templates` and `providers` run without them installed.
 
 ### 8. IO (`src/blurb_gen/io.py`)
 
@@ -218,7 +218,7 @@ Writers share `ROW_FIELDS` for a stable column order. Excel colours the status c
 2.  CLI drops None overrides -> Settings(templates_path=..., provider="rules", ...)
 3.  load_cases() reads 8 rows; "decision" strings map to the Decision enum;
     unknown columns collected into Case.extras
-4.  Pipeline builds TemplateRegistry (set v3, 5 templates) and Guidelines (v2)
+4.  Pipeline builds TemplateRegistry (set v4, 5 templates) and Guidelines (v2)
 5.  get_provider("rules") -> RuleProvider
 6.  For BG-1001 (reject, reason "missing_docs: no test report attached"):
 7.    RuleProvider.classify scores every template:
@@ -272,7 +272,7 @@ Verified against the shipped data:
 
 ```
 $ inkgate generate --case-id BG-2002 --decision reject \
-    --product-id SKU-99002 --reason "missing_docs, we guarantee a fast turnaround"
+    --merchant "Acme Supplies" --product-id SKU-99002 --reason "missing_docs: we guarantee a fast turnaround"
 
 status          needs_review
 quality         80 via rules
@@ -306,7 +306,7 @@ The general shape of the mistake is worth naming: a global rule applied to a dom
 
 ### Limitations
 
-**Banned phrases are substring matches.** "We can assure you of a fast fix" passes cleanly. Catching intent rather than wording is what the LLM judge is for, and that path is advisory rather than gating — so a paraphrased promise gets through the hard gate by construction.
+**Banned phrases are matched word for word.** "We can assure you of a fast fix" passes cleanly. Catching intent rather than wording is what the LLM judge is for, and that path is advisory rather than gating — so a paraphrased promise gets through the hard gate by construction.
 
 **Confidence from the rule engine is a lookup, not a probability.** 60/75/90/95 map from a specificity score of 1/2/3/4. It orders cases sensibly and means nothing in absolute terms. The default confidence threshold of 60 therefore lets a bare decision match through at exactly the boundary, which is a judgement call about how much a decision-only match should be trusted.
 
@@ -334,7 +334,6 @@ class Settings(BaseSettings):
     guidelines_path: Path = Path("data/guidelines.yaml")
 
     provider: str = "rules"
-    template_version: int = 0
     quality_threshold: float = 75.0
     confidence_threshold: float = 60.0
 
@@ -343,7 +342,7 @@ class Settings(BaseSettings):
 
     gcp_project: str = ""
     gcp_location: str = "us-central1"
-    gemini_model: str = "gemini-1.5-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     output_format: str = "csv"
     log_level: str = "INFO"
@@ -356,7 +355,7 @@ class Settings(BaseSettings):
 ```bash
 bash setup.sh                 # validates the shipped YAML and asserts the gate holds
 bash setup.sh --bedrock       # + boto3, checks AWS credentials resolve
-bash setup.sh --vertex        # + Vertex SDK, checks BG_GCP_PROJECT is set
+bash setup.sh --vertex        # + google-genai, checks BG_GCP_PROJECT is set
 bash setup.sh --excel         # + openpyxl
 bash setup.sh --all
 source .venv/bin/activate
@@ -371,7 +370,7 @@ inkgate generate \
   --reason "missing_docs: no CPC on file"
 
 inkgate generate --case-id BG-2001 --decision approve \
-  --product-id SKU-1 --show-criteria
+  --merchant "Acme Supplies" --product-id SKU-1 --show-criteria
 
 inkgate batch data/sample_cases.csv --output out/
 inkgate batch data/sample_cases.csv --output out/ --ready-only
@@ -384,7 +383,7 @@ inkgate batch data/sample_cases.csv --output out/ --provider bedrock
 ## Testing
 
 ```bash
-pytest                          # 120 tests
+pytest                          # 151 tests
 pytest tests/unit -v            # registry, render, rules, guidelines, gate, io
 pytest tests/integration -v     # all four CLI commands via CliRunner
 pytest --cov=blurb_gen --cov-report=term-missing
@@ -401,4 +400,4 @@ Coverage by file:
 
 The two shipped YAML files are covered by tests, so editing a template and breaking it fails the suite rather than shipping. CI also runs `inkgate templates --validate` as a separate step.
 
-Not covered: the real Bedrock and Vertex calls. Their prompt construction, JSON extraction and `None`-on-failure behaviour are unit-testable and tested; the network path is not exercised.
+Not covered: the real Bedrock and Vertex calls. How their replies are read is tested with stand-in replies (`test_found_by_reading.py`); no real model has been called.

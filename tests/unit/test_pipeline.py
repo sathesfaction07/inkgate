@@ -191,7 +191,7 @@ class TestSummary:
     def test_empty_batch_is_safe(self):
         summary = summarise([])
         assert summary["total"] == 0
-        assert summary["mean_quality"] == 0.0
+        assert summary["mean_quality"] is None
 
 
 class TestRuleProviderIsDefault:

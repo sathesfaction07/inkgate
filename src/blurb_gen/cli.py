@@ -1,7 +1,10 @@
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
+import yaml
+from pydantic import ValidationError
 
 from . import __version__
 from .config import Settings
@@ -24,7 +27,20 @@ def _configure_logging(level: str) -> None:
 
 
 def _settings(**overrides) -> Settings:
-    return Settings(**{k: v for k, v in overrides.items() if v is not None})
+    try:
+        return Settings(**{k: v for k, v in overrides.items() if v is not None})
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        raise click.ClickException(f"{problem['loc'][0]}: {problem['msg']}") from exc
+
+
+@contextmanager
+def _explained():
+    """A missing or broken file is one line, not a traceback."""
+    try:
+        yield
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 STATUS_COLOUR = {
@@ -43,7 +59,7 @@ def main() -> None:
 @main.command()
 @click.option("--case-id", required=True)
 @click.option("--decision", type=click.Choice([d.value for d in Decision]), required=True)
-@click.option("--merchant", "merchant_name", default="Merchant")
+@click.option("--merchant", "merchant_name", default="", help="Who the message greets.")
 @click.option("--product-id", default="")
 @click.option("--category", default="")
 @click.option("--reason", default="")
@@ -83,16 +99,21 @@ def generate(
         decision=Decision(decision),
     )
 
-    pipeline = Pipeline(cfg)
-    blurb = pipeline.generate(case)
+    with _explained():
+        blurb = Pipeline(cfg).generate(case)
 
     click.secho(f"status          {blurb.status.value}", fg=STATUS_COLOUR[blurb.status], bold=True)
-    click.echo(f"template        {blurb.template_id} (v{blurb.template_version})")
-    click.echo(
-        f"classification  {blurb.classification_confidence:.0f} "
-        f"via {blurb.classification_source}"
-    )
-    click.echo(f"quality         {blurb.quality_score:.0f} via {blurb.scored_by}")
+    if blurb.template_id:
+        click.echo(
+            f"template        {blurb.template_id} "
+            f"(v{blurb.template_version}, wording {blurb.template_fingerprint})"
+        )
+        click.echo(
+            f"classification  {blurb.classification_confidence:.0f} "
+            f"via {blurb.classification_source}"
+        )
+    if blurb.text:
+        click.echo(f"quality         {blurb.quality_score:.0f} via {blurb.scored_by}")
 
     if blurb.error:
         click.secho(f"error           {blurb.error}", fg="red")
@@ -100,14 +121,9 @@ def generate(
     for issue in blurb.issues:
         click.secho(f"issue           {issue}", fg="yellow")
 
-    if show_criteria:
-        report = pipeline.provider.score(
-            blurb.text, pipeline.registry.get(blurb.template_id), pipeline.guidelines
-        ) or pipeline.fallback.score(
-            blurb.text, pipeline.registry.get(blurb.template_id), pipeline.guidelines
-        )
+    if show_criteria and blurb.criteria:
         click.echo("")
-        for criterion in report.criteria:
+        for criterion in blurb.criteria:
             mark = "pass" if criterion.passed else "FAIL"
             click.echo(f"  [{mark}] {criterion.criterion} (weight {criterion.weight:g})")
             if criterion.detail and not criterion.passed:
@@ -118,6 +134,8 @@ def generate(
         click.echo("-" * 72)
         click.echo(blurb.text)
         click.echo("-" * 72)
+    if blurb.status is Status.FAILED:
+        raise SystemExit(1)
 
 
 @main.command()
@@ -149,27 +167,28 @@ def batch(
     )
     _configure_logging(cfg.log_level)
 
-    cases = load_cases(input_path)
-    blurbs = Pipeline(cfg).generate_batch(cases)
+    with _explained():
+        cases = load_cases(input_path)
+        blurbs = Pipeline(cfg).generate_batch(cases)
     summary = summarise(blurbs)
 
     emitted = [b for b in blurbs if b.status is Status.READY] if ready_only else blurbs
 
-    if cfg.output_format == "csv":
-        written = [write_csv(emitted, output / "blurbs.csv")]
-    elif cfg.output_format == "excel":
-        written = [write_excel(emitted, output / "blurbs.xlsx")]
-    else:
-        written = [write_json(emitted, summary, output / "blurbs.json")]
-
-    written.append(write_json(blurbs, summary, output / "full_report.json"))
-
+    with _explained():
+        if cfg.output_format == "csv":
+            written = [write_csv(emitted, output / "blurbs.csv")]
+        elif cfg.output_format == "excel":
+            written = [write_excel(emitted, output / "blurbs.xlsx")]
+        else:
+            written = [write_json(emitted, summary, output / "blurbs.json")]
+        written.append(write_json(blurbs, summary, output / "full_report.json"))
     click.echo("")
     click.echo(f"total         {summary['total']}")
     click.secho(f"ready         {summary['ready']}", fg="green")
     click.secho(f"needs review  {summary['needs_review']}", fg="yellow")
     click.secho(f"failed        {summary['failed']}", fg="red")
-    click.echo(f"mean quality  {summary['mean_quality']}")
+    mean = summary["mean_quality"]
+    click.echo(f"mean quality  {'n/a, nothing was written' if mean is None else mean}")
     click.echo(f"templates     {', '.join(summary['templates_used']) or 'none'}")
     for path in written:
         click.echo(f"wrote         {path}")
@@ -181,7 +200,8 @@ def batch(
 def templates(templates_path: Path | None, validate: bool) -> None:
     """List templates with their versions, or validate the template file."""
     cfg = _settings(templates_path=templates_path)
-    registry = TemplateRegistry.load(cfg.templates_path)
+    with _explained():
+        registry = TemplateRegistry.load(cfg.templates_path)
 
     if validate:
         problems = registry.validate()
@@ -223,7 +243,8 @@ def providers(guidelines_path: Path | None) -> None:
             f"{provider.name:<10} {'ready' if available else 'unavailable'}",
             fg="green" if available else "yellow",
         )
-    guidelines = Guidelines.load(cfg.guidelines_path)
+    with _explained():
+        guidelines = Guidelines.load(cfg.guidelines_path)
     click.echo("")
     click.echo(
         f"guidelines v{guidelines.version}: "

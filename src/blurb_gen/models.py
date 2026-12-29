@@ -1,3 +1,4 @@
+import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -18,14 +19,24 @@ class Status(str, Enum):
 
 class Case(BaseModel):
     case_id: str
-    merchant_name: str = "Merchant"
+    # No stand-in name. "Hello Merchant" went out marked ready, which is the empty field this
+    # tool exists to stop.
+    merchant_name: str = ""
     product_id: str = ""
     category: str = ""
     marketplace: str = "US"
     decision: Decision | None = None
+    unknown_decision: str = ""
     reason: str = ""
     notes: str = ""
     extras: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def public_reason(self) -> str:
+        """The reason without the internal code in front: "missing_docs: no CPC on file" chooses
+        the template, and the merchant reads "no CPC on file"."""
+        code = re.match(r"\s*[a-z0-9]+(?:_[a-z0-9]+)+\s*(?::|-|$)\s*", self.reason)
+        return self.reason[code.end() :].strip() if code else self.reason
 
     def variables(self) -> dict[str, str]:
         base = {
@@ -34,7 +45,7 @@ class Case(BaseModel):
             "product_id": self.product_id,
             "category": self.category,
             "marketplace": self.marketplace,
-            "reason": self.reason,
+            "reason": self.public_reason,
             "notes": self.notes,
         }
         base.update(self.extras)
@@ -73,11 +84,14 @@ class Blurb(BaseModel):
     text: str = ""
     template_id: str = ""
     template_version: int = 0
+    template_fingerprint: str = ""
+    guidelines_version: int = 0
     decision: Decision | None = None
     classification_confidence: float = 0.0
     classification_source: str = ""
     quality_score: float = 0.0
     scored_by: str = ""
+    criteria: list[CriterionScore] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     error: str = ""
 
@@ -88,6 +102,8 @@ class Blurb(BaseModel):
             "decision": self.decision.value if self.decision else "",
             "template_id": self.template_id,
             "template_version": self.template_version,
+            "template_fingerprint": self.template_fingerprint,
+            "guidelines_version": self.guidelines_version,
             "classification_confidence": round(self.classification_confidence, 1),
             "classification_source": self.classification_source,
             "quality_score": round(self.quality_score, 1),

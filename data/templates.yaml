@@ -1,5 +1,5 @@
-version: 3
-updated: 2026-09-16
+version: 4
+updated: 2026-12-30
 
 templates:
   - id: reject_missing_documentation
@@ -48,10 +48,10 @@ templates:
       will review it again.
 
   - id: need_info_generic
-    version: 3
+    version: 4
     applies_to:
       decision: need_info
-    required_variables: [merchant_name, product_id]
+    required_variables: [merchant_name, product_id, reason]
     length:
       min_chars: 150
       max_chars: 900
@@ -61,7 +61,9 @@ templates:
       We have started reviewing {product_id} and need more information before we can
       complete the review.
 
-      To resolve this, please reply with the requested details through the compliance
+      What we need: {reason}
+
+      To resolve this, please reply with these details through the compliance
       portal. Your submission stays open while we wait.
 
       If anything in this request is unclear, reply to this message and we will clarify.

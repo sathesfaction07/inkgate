@@ -21,7 +21,7 @@ for arg in "$@"; do
 Usage: bash setup.sh [options]
 
   --bedrock   also install boto3 for the AWS Bedrock provider
-  --vertex    also install google-cloud-aiplatform for the Vertex provider
+  --vertex    also install google-genai for the Gemini provider
   --excel     also install openpyxl for .xlsx output
   --all       everything
   -h          this message

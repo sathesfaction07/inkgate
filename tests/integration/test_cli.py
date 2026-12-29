@@ -18,7 +18,7 @@ class TestTemplatesCommand:
     def test_lists_shipped_templates(self):
         result = CliRunner().invoke(main, ["templates", "--templates", str(TEMPLATES)])
         assert result.exit_code == 0
-        assert "set version 3" in result.output
+        assert "set version 4" in result.output
         assert "reject_missing_documentation" in result.output
 
     def test_validate_passes_on_shipped_file(self):
@@ -94,6 +94,8 @@ class TestGenerateCommand:
                 str(GUIDELINES),
                 "--case-id",
                 "C-101",
+                "--merchant",
+                "Acme",
                 "--decision",
                 "reject",
                 "--product-id",
@@ -117,6 +119,8 @@ class TestGenerateCommand:
                 str(GUIDELINES),
                 "--case-id",
                 "C-102",
+                "--merchant",
+                "Acme",
                 "--decision",
                 "approve",
                 "--product-id",
@@ -145,7 +149,7 @@ class TestGenerateCommand:
                 "missing_docs",
             ],
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "failed" in result.output
         assert "product_id" in result.output
 
@@ -158,7 +162,7 @@ class TestBatchCommand:
             "C-1,Acme,SKU-1,toys,reject,missing_docs: no report\n"
             "C-2,Bolt,SKU-2,toys,approve,\n"
             "C-3,Cog,SKU-3,batteries,reject,expired certificate\n"
-            "C-4,Dyn,SKU-4,toys,need_info,\n"
+            "C-4,Dyn,SKU-4,toys,need_info,a photo of the label\n"
             "C-5,Eon,SKU-5,toys,reject,missing_docs but we guarantee a fix\n"
             "C-6,Fab,,toys,reject,missing_docs\n"
         )
@@ -283,4 +287,5 @@ class TestBatchCommand:
         blurbs = json.loads((out / "full_report.json").read_text())["blurbs"]
         rendered = [b for b in blurbs if b["template_id"]]
         assert rendered
-        assert all(b["template_version"] == 3 for b in rendered)
+        assert {b["template_version"] for b in rendered} == {3, 4}
+        assert all(b["template_fingerprint"] and b["guidelines_version"] == 2 for b in rendered)

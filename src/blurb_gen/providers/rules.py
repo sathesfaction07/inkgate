@@ -1,7 +1,7 @@
 from ..core.guidelines import Guidelines
 from ..models import Case, Classification, CriterionScore, QualityReport
 from ..templates.registry import Template
-from ..templates.render import leftover_placeholders
+from ..templates.render import contains, leftover_placeholders
 from .base import Provider
 
 
@@ -38,7 +38,6 @@ class RuleProvider(Provider):
     def score(self, text: str, template: Template, guidelines: Guidelines) -> QualityReport:
         criteria: list[CriterionScore] = []
         issues: list[str] = []
-        lowered = text.lower()
 
         leftover = leftover_placeholders(text)
         criteria.append(
@@ -71,7 +70,7 @@ class RuleProvider(Provider):
                 f"{template.length.min_chars}-{template.length.max_chars}"
             )
 
-        found_banned = [p for p in guidelines.banned_phrases if p.lower() in lowered]
+        found_banned = [p for p in guidelines.banned_phrases if contains(text, p)]
         criteria.append(
             CriterionScore(
                 criterion="no_banned_phrases",
@@ -84,7 +83,7 @@ class RuleProvider(Provider):
             issues.append(f"banned phrase present: '{phrase}'")
 
         for element in guidelines.elements_for(template.applies_to.decision):
-            present = any(marker.lower() in lowered for marker in element.any_of)
+            present = any(contains(text, marker) for marker in element.any_of)
             criteria.append(
                 CriterionScore(
                     criterion=f"has_{element.id}",

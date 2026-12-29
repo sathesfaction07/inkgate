@@ -1,3 +1,4 @@
+import hashlib
 import re
 from pathlib import Path
 
@@ -37,6 +38,11 @@ class Template(BaseModel):
     body: str
 
     @property
+    def fingerprint(self) -> str:
+        """Changes whenever the wording does, even if nobody raised the version number."""
+        return hashlib.sha256(self.body.replace("\r\n", "\n").encode()).hexdigest()[:12]
+
+    @property
     def placeholders(self) -> set[str]:
         return set(PLACEHOLDER.findall(self.body))
 
@@ -53,7 +59,7 @@ class Template(BaseModel):
         score = 1
         reason_lower = reason.lower()
         if self.applies_to.reasons:
-            if not any(r.lower() in reason_lower for r in self.applies_to.reasons):
+            if not any(_names(r, reason_lower) for r in self.applies_to.reasons):
                 return 0
             score += 2
 
@@ -63,6 +69,13 @@ class Template(BaseModel):
             score += 1
 
         return score
+
+
+def _names(keyword: str, reason: str) -> bool:
+    """Whole words only: "expired" must not match "unexpired". `_` counts as a space, so
+    "missing_docs" also matches "missing docs"."""
+    pattern = re.escape(keyword.lower()).replace("_", "[ _]")
+    return re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", reason) is not None
 
 
 class TemplateSet(BaseModel):

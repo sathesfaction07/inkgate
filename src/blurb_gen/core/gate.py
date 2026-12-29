@@ -1,20 +1,32 @@
+import re
+
 from ..models import QualityReport, Status
 from ..templates.registry import Template
-from ..templates.render import leftover_placeholders
+from ..templates.render import contains, leftover_placeholders
 from .guidelines import Guidelines
 
+INTERNAL_CODE = re.compile(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b")
 
-def objective_defects(text: str, template: Template, guidelines: Guidelines) -> list[str]:
+
+def objective_defects(
+    text: str,
+    template: Template,
+    guidelines: Guidelines,
+    internal_codes: frozenset[str] = frozenset(),
+) -> list[str]:
     defects: list[str] = []
 
     leftover = leftover_placeholders(text)
     if leftover:
         defects.append(f"unfilled placeholders remain: {sorted(leftover)}")
 
-    lowered = text.lower()
     for phrase in guidelines.banned_phrases:
-        if phrase.lower() in lowered:
+        if contains(text, phrase):
             defects.append(f"banned phrase present: '{phrase}'")
+
+    codes = sorted(set(INTERNAL_CODE.findall(text)) & internal_codes)
+    if codes:
+        defects.append(f"internal code shown to the merchant: {codes}")
 
     if not text.strip():
         defects.append("rendered text is empty")
